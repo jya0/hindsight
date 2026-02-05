@@ -102,17 +102,29 @@ class OpenAICompatibleLLM(LLMInterface):
         # Get timeout config
         self.timeout = timeout or float(os.getenv(ENV_LLM_TIMEOUT, str(DEFAULT_LLM_TIMEOUT)))
 
-        # Create OpenAI client
+        # SSL verification config - set to "false" to disable for self-hosted endpoints
+        ssl_verify_env = os.getenv("HINDSIGHT_API_SSL_VERIFY", "true").lower()
+        self.ssl_verify = ssl_verify_env not in ("false", "0", "no", "off")
+
+        # Create OpenAI client with optional SSL verification bypass
         client_kwargs: dict[str, Any] = {"api_key": self.api_key, "max_retries": 0}
         if self.base_url:
             client_kwargs["base_url"] = self.base_url
         if self.timeout:
             client_kwargs["timeout"] = self.timeout
 
+        # If SSL verification is disabled, create custom httpx client
+        if not self.ssl_verify:
+            self._http_client = httpx.AsyncClient(verify=False, timeout=self.timeout)
+            client_kwargs["http_client"] = self._http_client
+            logger.warning("SSL verification DISABLED for OpenAI-compatible provider (HINDSIGHT_API_SSL_VERIFY=false)")
+        else:
+            self._http_client = None
+
         self._client = AsyncOpenAI(**client_kwargs)
         logger.info(
             f"OpenAI-compatible client initialized: provider={self.provider}, model={self.model}, "
-            f"base_url={self.base_url or 'default'}"
+            f"base_url={self.base_url or 'default'}, ssl_verify={self.ssl_verify}"
         )
 
     async def verify_connection(self) -> None:
@@ -644,7 +656,8 @@ class OpenAICompatibleLLM(LLMInterface):
 
         last_exception = None
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        # Use SSL verification setting from instance
+        async with httpx.AsyncClient(timeout=300.0, verify=self.ssl_verify) as client:
             for attempt in range(max_retries + 1):
                 try:
                     response = await client.post(native_url, json=payload)
@@ -741,5 +754,7 @@ class OpenAICompatibleLLM(LLMInterface):
 
     async def cleanup(self) -> None:
         """Clean up resources (close OpenAI client connections)."""
+        if hasattr(self, "_http_client") and self._http_client:
+            await self._http_client.aclose()
         if hasattr(self, "_client") and self._client:
             await self._client.close()

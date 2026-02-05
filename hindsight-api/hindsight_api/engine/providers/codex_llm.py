@@ -70,8 +70,14 @@ class CodexLLM(LLMInterface):
         # Codex supports: "auto", "concise", "detailed"
         self.reasoning_summary = self._map_reasoning_effort(reasoning_effort)
 
-        # HTTP client for SSE streaming
-        self._client = httpx.AsyncClient(timeout=120.0)
+        # SSL verification config - set to "false" to disable for self-hosted endpoints
+        ssl_verify_env = os.getenv("HINDSIGHT_API_SSL_VERIFY", "true").lower()
+        self.ssl_verify = ssl_verify_env not in ("false", "0", "no", "off")
+
+        # HTTP client for SSE streaming with optional SSL verification bypass
+        self._client = httpx.AsyncClient(timeout=120.0, verify=self.ssl_verify)
+        if not self.ssl_verify:
+            logger.warning("SSL verification DISABLED for Codex provider (HINDSIGHT_API_SSL_VERIFY=false)")
 
     def _load_codex_auth(self) -> tuple[str, str]:
         """

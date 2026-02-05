@@ -11,6 +11,7 @@ This provider enables using Claude models from Anthropic with support for:
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import Any
 
@@ -56,8 +57,13 @@ class AnthropicLLM(LLMInterface):
         if not self.api_key:
             raise ValueError("API key is required for Anthropic provider")
 
+        # SSL verification config - set to "false" to disable for self-hosted endpoints
+        ssl_verify_env = os.getenv("HINDSIGHT_API_SSL_VERIFY", "true").lower()
+        self.ssl_verify = ssl_verify_env not in ("false", "0", "no", "off")
+
         # Import and initialize Anthropic client
         try:
+            import httpx
             from anthropic import AsyncAnthropic
 
             client_kwargs: dict[str, Any] = {"api_key": self.api_key}
@@ -66,8 +72,16 @@ class AnthropicLLM(LLMInterface):
             if timeout:
                 client_kwargs["timeout"] = timeout
 
+            # If SSL verification is disabled, create custom httpx client
+            if not self.ssl_verify:
+                self._http_client = httpx.AsyncClient(verify=False, timeout=timeout or 300.0)
+                client_kwargs["http_client"] = self._http_client
+                logger.warning("SSL verification DISABLED for Anthropic provider (HINDSIGHT_API_SSL_VERIFY=false)")
+            else:
+                self._http_client = None
+
             self._client = AsyncAnthropic(**client_kwargs)
-            logger.info(f"Anthropic client initialized for model: {self.model}")
+            logger.info(f"Anthropic client initialized for model: {self.model}, ssl_verify={self.ssl_verify}")
         except ImportError as e:
             raise RuntimeError("Anthropic SDK not installed. Run: uv add anthropic or pip install anthropic") from e
 
@@ -430,5 +444,7 @@ class AnthropicLLM(LLMInterface):
 
     async def cleanup(self) -> None:
         """Clean up resources (close Anthropic client connections)."""
+        if hasattr(self, "_http_client") and self._http_client:
+            await self._http_client.aclose()
         if hasattr(self, "_client") and self._client:
             await self._client.close()
