@@ -250,6 +250,7 @@ class RemoteTEICrossEncoder(CrossEncoderModel):
         max_concurrent: int = DEFAULT_RERANKER_TEI_MAX_CONCURRENT,
         max_retries: int = 3,
         retry_delay: float = 0.5,
+        verify_ssl: bool = True,
     ):
         """
         Initialize remote TEI cross-encoder client.
@@ -269,6 +270,7 @@ class RemoteTEICrossEncoder(CrossEncoderModel):
         self.max_concurrent = max_concurrent
         self.max_retries = max_retries
         self.retry_delay = retry_delay
+        self.verify_ssl = verify_ssl
         self._async_client: httpx.AsyncClient | None = None
         self._model_id: str | None = None
 
@@ -336,9 +338,9 @@ class RemoteTEICrossEncoder(CrossEncoderModel):
 
         logger.info(
             f"Reranker: initializing TEI provider at {self.base_url} "
-            f"(batch_size={self.batch_size}, max_concurrent={self.max_concurrent})"
+            f"(batch_size={self.batch_size}, max_concurrent={self.max_concurrent}, verify_ssl={self.verify_ssl})"
         )
-        self._async_client = httpx.AsyncClient(timeout=self.timeout)
+        self._async_client = httpx.AsyncClient(timeout=self.timeout, verify=self.verify_ssl)
 
         # Verify server is reachable and get model info
         # Use a temporary semaphore for initialization
@@ -732,6 +734,7 @@ class LiteLLMCrossEncoder(CrossEncoderModel):
         api_key: str | None = None,
         model: str = DEFAULT_RERANKER_LITELLM_MODEL,
         timeout: float = 60.0,
+        verify_ssl: bool = True,
     ):
         """
         Initialize LiteLLM cross-encoder client.
@@ -747,6 +750,7 @@ class LiteLLMCrossEncoder(CrossEncoderModel):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.verify_ssl = verify_ssl
         self._async_client: httpx.AsyncClient | None = None
 
     @property
@@ -764,7 +768,9 @@ class LiteLLMCrossEncoder(CrossEncoderModel):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        self._async_client = httpx.AsyncClient(timeout=self.timeout, headers=headers)
+        self._async_client = httpx.AsyncClient(timeout=self.timeout, headers=headers, verify=self.verify_ssl)
+        if not self.verify_ssl:
+             logger.warning("Reranker: LiteLLM provider SSL verification DISABLED")
         logger.info("Reranker: LiteLLM provider initialized")
 
     async def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
@@ -841,6 +847,7 @@ def create_cross_encoder_from_env() -> CrossEncoderModel:
             base_url=url,
             batch_size=config.reranker_tei_batch_size,
             max_concurrent=config.reranker_tei_max_concurrent,
+            verify_ssl=config.ssl_verify,
         )
     elif provider == "local":
         return LocalSTCrossEncoder(
@@ -863,7 +870,12 @@ def create_cross_encoder_from_env() -> CrossEncoderModel:
         api_base = os.environ.get(ENV_LITELLM_API_BASE, DEFAULT_LITELLM_API_BASE)
         api_key = os.environ.get(ENV_LITELLM_API_KEY)
         model = os.environ.get(ENV_RERANKER_LITELLM_MODEL, DEFAULT_RERANKER_LITELLM_MODEL)
-        return LiteLLMCrossEncoder(api_base=api_base, api_key=api_key, model=model)
+        return LiteLLMCrossEncoder(
+            api_base=api_base, 
+            api_key=api_key, 
+            model=model, 
+            verify_ssl=config.ssl_verify
+        )
     elif provider == "rrf":
         return RRFPassthroughCrossEncoder()
     else:

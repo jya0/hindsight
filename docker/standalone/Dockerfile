@@ -34,11 +34,11 @@ WORKDIR /app
 
 # Install system dependencies and uv
 RUN apt-get update && apt-get install -y \
-    gcc \
-    g++ \
-    curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv
+  gcc \
+  g++ \
+  curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && pip install --no-cache-dir uv
 
 # Copy dependency files and README (required by pyproject.toml)
 COPY hindsight-api/pyproject.toml ./api/
@@ -49,14 +49,50 @@ WORKDIR /app/api
 # Remove local ML model dependencies if INCLUDE_LOCAL_MODELS=false
 # This creates a smaller image when using external providers (TEI, OpenAI, Cohere)
 RUN if [ "$INCLUDE_LOCAL_MODELS" != "true" ]; then \
-        echo "Removing local-models dependencies (sentence-transformers, torch, transformers)..." && \
-        sed -i '/"sentence-transformers/d' pyproject.toml && \
-        sed -i '/"transformers/d' pyproject.toml && \
-        sed -i '/"torch/d' pyproject.toml; \
-    fi
+  echo "Removing local-models dependencies (sentence-transformers, torch, transformers)..." && \
+  sed -i '/"sentence-transformers/d' pyproject.toml && \
+  sed -i '/"transformers/d' pyproject.toml && \
+  sed -i '/"torch/d' pyproject.toml; \
+  fi
 
 # Sync dependencies (will create lock file if needed)
 RUN uv sync
+
+# Pre-download ML models to avoid runtime download (conditional)
+# We do this in the builder stage to cache the models so they aren't downloaded
+# every time the source code changes.
+ARG PRELOAD_ML_MODELS
+ENV HF_HUB_DOWNLOAD_TIMEOUT=600
+# Force cache location to known path for root
+ENV HF_HOME=/root/.cache/huggingface
+
+RUN if [ "$PRELOAD_ML_MODELS" = "true" ] && [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
+  MAX_RETRIES=3; \
+  RETRY_DELAY=10; \
+  for i in $(seq 1 $MAX_RETRIES); do \
+  echo "Attempt $i/$MAX_RETRIES: Downloading ML models..."; \
+  /app/api/.venv/bin/python -c "\
+  import os; \
+  from sentence_transformers import SentenceTransformer, CrossEncoder; \
+  print('Downloading embedding model...'); \
+  SentenceTransformer('BAAI/bge-small-en-v1.5'); \
+  print('Downloading cross-encoder model...'); \
+  CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2'); \
+  print('Downloading tiktoken encoding...'); import tiktoken; tiktoken.get_encoding('cl100k_base'); \
+  print('Models cached successfully')" && break; \
+  if [ $i -lt $MAX_RETRIES ]; then \
+  echo "Attempt $i failed, retrying in ${RETRY_DELAY}s..."; \
+  sleep $RETRY_DELAY; \
+  RETRY_DELAY=$((RETRY_DELAY * 2)); \
+  fi; \
+  done; \
+  if [ $i -eq $MAX_RETRIES ] && ! /app/api/.venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')" 2>/dev/null; then \
+  echo "ERROR: Failed to download models after $MAX_RETRIES attempts"; \
+  exit 1; \
+  fi; \
+  elif [ "$INCLUDE_LOCAL_MODELS" != "true" ]; then echo "Skipping ML model preload (local-models not included)"; \
+  else echo "Skipping ML model preload"; fi
+
 
 # Copy source code (alembic migrations are inside hindsight_api/)
 COPY hindsight-api/hindsight_api ./hindsight_api
@@ -119,19 +155,19 @@ RUN npm exec -- next build
 # Note: Must exclude node_modules from find to avoid wrong server.js from next/dist/experimental/testmode/
 # Note: Must explicitly copy .next since glob * doesn't match hidden directories
 RUN STANDALONE_ROOT=$(find .next/standalone -path '*/node_modules' -prune -o -name 'server.js' -print | head -1 | xargs dirname) && \
-    mkdir -p standalone && \
-    cp -r "$STANDALONE_ROOT"/* standalone/ && \
-    cp -r "$STANDALONE_ROOT"/.next standalone/.next && \
-    # Copy node_modules if separate from app dir (monorepo structure)
-    if [ -d ".next/standalone/node_modules" ] && [ "$STANDALONE_ROOT" != ".next/standalone" ]; then \
-      cp -r .next/standalone/node_modules standalone/node_modules; \
-    fi && \
-    cp -r .next/static standalone/.next/static && \
-    mkdir -p standalone/public && \
-    cp -r public/* standalone/public/ 2>/dev/null || true && \
-    # Verify required files exist
-    test -f standalone/server.js || (echo "ERROR: server.js missing!" && exit 1) && \
-    test -f standalone/.next/BUILD_ID || (echo "ERROR: BUILD_ID missing!" && exit 1)
+  mkdir -p standalone && \
+  cp -r "$STANDALONE_ROOT"/* standalone/ && \
+  cp -r "$STANDALONE_ROOT"/.next standalone/.next && \
+  # Copy node_modules if separate from app dir (monorepo structure)
+  if [ -d ".next/standalone/node_modules" ] && [ "$STANDALONE_ROOT" != ".next/standalone" ]; then \
+  cp -r .next/standalone/node_modules standalone/node_modules; \
+  fi && \
+  cp -r .next/static standalone/.next/static && \
+  mkdir -p standalone/public && \
+  cp -r public/* standalone/public/ 2>/dev/null || true && \
+  # Verify required files exist
+  test -f standalone/server.js || (echo "ERROR: server.js missing!" && exit 1) && \
+  test -f standalone/.next/BUILD_ID || (echo "ERROR: BUILD_ID missing!" && exit 1)
 
 # =============================================================================
 # Stage: Final Image - API Only
@@ -142,63 +178,34 @@ WORKDIR /app
 
 # Note: libicu version varies by Debian version - try common versions in order
 RUN apt-get update && apt-get install -y \
-    curl \
-    procps \
-    libxml2 \
-    libssl3 \
-    libgssapi-krb5-2 \
-    libossp-uuid16 \
-    && (apt-get install -y libicu72 2>/dev/null || apt-get install -y libicu74 2>/dev/null || apt-get install -y libicu76 2>/dev/null || true) \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv
+  curl \
+  procps \
+  libxml2 \
+  libssl3 \
+  libgssapi-krb5-2 \
+  libossp-uuid16 \
+  && (apt-get install -y libicu72 2>/dev/null || apt-get install -y libicu74 2>/dev/null || apt-get install -y libicu76 2>/dev/null || true) \
+  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash hindsight
 
 # Copy API with virtual environment from builder
-COPY --from=api-builder /app/api /app/api
+COPY --chown=hindsight:hindsight --from=api-builder /app/api /app/api
 
 # Copy startup script
-COPY docker/standalone/start-all.sh /app/start-all.sh
+COPY --chown=hindsight:hindsight docker/standalone/start-all.sh /app/start-all.sh
 RUN chmod +x /app/start-all.sh
 
-RUN chown -R hindsight:hindsight /app
+# User is already owner due to COPY --chown
+
 
 USER hindsight
 
 ENV PATH="/app/api/.venv/bin:${PATH}"
 
-# Pre-download ML models to avoid runtime download (conditional)
-# Only runs if both PRELOAD_ML_MODELS=true AND INCLUDE_LOCAL_MODELS=true
-# Includes retry logic with exponential backoff for transient network failures
-ARG PRELOAD_ML_MODELS
-ARG INCLUDE_LOCAL_MODELS
-ENV HF_HUB_DOWNLOAD_TIMEOUT=600
-RUN if [ "$PRELOAD_ML_MODELS" = "true" ] && [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
-    MAX_RETRIES=3; \
-    RETRY_DELAY=10; \
-    for i in $(seq 1 $MAX_RETRIES); do \
-      echo "Attempt $i/$MAX_RETRIES: Downloading ML models..."; \
-      /app/api/.venv/bin/python -c "\
-import os; os.environ['HF_HUB_DOWNLOAD_TIMEOUT'] = '600'; \
-from sentence_transformers import SentenceTransformer, CrossEncoder; \
-print('Downloading embedding model...'); \
-SentenceTransformer('BAAI/bge-small-en-v1.5'); \
-print('Downloading cross-encoder model...'); \
-CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2'); \
-print('Downloading tiktoken encoding...'); import tiktoken; tiktoken.get_encoding('cl100k_base'); \
-print('Models cached successfully')" && break; \
-      if [ $i -lt $MAX_RETRIES ]; then \
-        echo "Attempt $i failed, retrying in ${RETRY_DELAY}s..."; \
-        sleep $RETRY_DELAY; \
-        RETRY_DELAY=$((RETRY_DELAY * 2)); \
-      fi; \
-    done; \
-    if [ $i -eq $MAX_RETRIES ] && ! /app/api/.venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')" 2>/dev/null; then \
-      echo "ERROR: Failed to download models after $MAX_RETRIES attempts"; \
-      exit 1; \
-    fi; \
-    elif [ "$INCLUDE_LOCAL_MODELS" != "true" ]; then echo "Skipping ML model preload (local-models not included)"; \
-    else echo "Skipping ML model preload"; fi
+# Pre-download ML models - Copy cache from builder
+# logic moved to api-builder for better caching
+COPY --chown=hindsight:hindsight --from=api-builder /root/.cache /home/hindsight/.cache
 
 EXPOSE 8888
 
@@ -259,76 +266,47 @@ WORKDIR /app
 # Install Node.js, curl, uv, and system dependencies
 # Note: libicu version varies by Debian version - try common versions in order
 RUN apt-get update && apt-get install -y \
-    curl \
-    procps \
-    libxml2 \
-    libssl3 \
-    libgssapi-krb5-2 \
-    libossp-uuid16 \
-    && (apt-get install -y libicu72 2>/dev/null || apt-get install -y libicu74 2>/dev/null || apt-get install -y libicu76 2>/dev/null || true) \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y nodejs \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv
+  curl \
+  procps \
+  libxml2 \
+  libssl3 \
+  libgssapi-krb5-2 \
+  libossp-uuid16 \
+  && (apt-get install -y libicu72 2>/dev/null || apt-get install -y libicu74 2>/dev/null || apt-get install -y libicu76 2>/dev/null || true) \
+  && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+  && apt-get install -y nodejs \
+  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash hindsight
 
 # Copy API with virtual environment from builder
-COPY --from=api-builder /app/api /app/api
+COPY --chown=hindsight:hindsight --from=api-builder /app/api /app/api
 
 # Copy built SDK
-COPY --from=sdk-builder /app/hindsight-clients/typescript /app/sdk
+COPY --chown=hindsight:hindsight --from=sdk-builder /app/hindsight-clients/typescript /app/sdk
 
 # Copy Control Plane standalone build
 WORKDIR /app/control-plane
-COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/standalone ./
-COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/.next/static ./.next/static
-COPY --from=cp-builder /app/memory-poc/hindsight-control-plane/public ./public
+COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/standalone ./
+COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/.next/static ./.next/static
+COPY --chown=hindsight:hindsight --from=cp-builder /app/memory-poc/hindsight-control-plane/public ./public
 
 WORKDIR /app
 
 # Copy startup script
-COPY docker/standalone/start-all.sh /app/start-all.sh
+COPY --chown=hindsight:hindsight docker/standalone/start-all.sh /app/start-all.sh
 RUN chmod +x /app/start-all.sh
 
-RUN chown -R hindsight:hindsight /app
+# User is already owner due to COPY --chown
+
 
 USER hindsight
 
 ENV PATH="/app/api/.venv/bin:${PATH}"
 
-# Pre-download ML models to avoid runtime download (conditional)
-# Only runs if both PRELOAD_ML_MODELS=true AND INCLUDE_LOCAL_MODELS=true
-# Includes retry logic with exponential backoff for transient network failures
-ARG PRELOAD_ML_MODELS
-ARG INCLUDE_LOCAL_MODELS
-ENV HF_HUB_DOWNLOAD_TIMEOUT=600
-RUN if [ "$PRELOAD_ML_MODELS" = "true" ] && [ "$INCLUDE_LOCAL_MODELS" = "true" ]; then \
-    MAX_RETRIES=3; \
-    RETRY_DELAY=10; \
-    for i in $(seq 1 $MAX_RETRIES); do \
-      echo "Attempt $i/$MAX_RETRIES: Downloading ML models..."; \
-      /app/api/.venv/bin/python -c "\
-import os; os.environ['HF_HUB_DOWNLOAD_TIMEOUT'] = '600'; \
-from sentence_transformers import SentenceTransformer, CrossEncoder; \
-print('Downloading embedding model...'); \
-SentenceTransformer('BAAI/bge-small-en-v1.5'); \
-print('Downloading cross-encoder model...'); \
-CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2'); \
-print('Downloading tiktoken encoding...'); import tiktoken; tiktoken.get_encoding('cl100k_base'); \
-print('Models cached successfully')" && break; \
-      if [ $i -lt $MAX_RETRIES ]; then \
-        echo "Attempt $i failed, retrying in ${RETRY_DELAY}s..."; \
-        sleep $RETRY_DELAY; \
-        RETRY_DELAY=$((RETRY_DELAY * 2)); \
-      fi; \
-    done; \
-    if [ $i -eq $MAX_RETRIES ] && ! /app/api/.venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')" 2>/dev/null; then \
-      echo "ERROR: Failed to download models after $MAX_RETRIES attempts"; \
-      exit 1; \
-    fi; \
-    elif [ "$INCLUDE_LOCAL_MODELS" != "true" ]; then echo "Skipping ML model preload (local-models not included)"; \
-    else echo "Skipping ML model preload"; fi
+# Pre-download ML models - Copy cache from builder
+# logic moved to api-builder for better caching
+COPY --chown=hindsight:hindsight --from=api-builder /root/.cache /home/hindsight/.cache
 
 EXPOSE 8888 9999
 

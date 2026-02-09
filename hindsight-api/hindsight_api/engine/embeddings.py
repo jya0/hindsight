@@ -218,6 +218,7 @@ class RemoteTEIEmbeddings(Embeddings):
         batch_size: int = 32,
         max_retries: int = 3,
         retry_delay: float = 0.5,
+        verify_ssl: bool = True,
     ):
         """
         Initialize remote TEI embeddings client.
@@ -234,6 +235,7 @@ class RemoteTEIEmbeddings(Embeddings):
         self.batch_size = batch_size
         self.max_retries = max_retries
         self.retry_delay = retry_delay
+        self.verify_ssl = verify_ssl
         self._client: httpx.Client | None = None
         self._model_id: str | None = None
         self._dimension: int | None = None
@@ -290,8 +292,8 @@ class RemoteTEIEmbeddings(Embeddings):
         if self._client is not None:
             return
 
-        logger.info(f"Embeddings: initializing TEI provider at {self.base_url}")
-        self._client = httpx.Client(timeout=self.timeout)
+        logger.info(f"Embeddings: initializing TEI provider at {self.base_url} (verify_ssl={self.verify_ssl})")
+        self._client = httpx.Client(timeout=self.timeout, verify=self.verify_ssl)
 
         # Verify server is reachable and get model info
         try:
@@ -379,6 +381,7 @@ class OpenAIEmbeddings(Embeddings):
         base_url: str | None = None,
         batch_size: int = 100,
         max_retries: int = 3,
+        verify_ssl: bool = True,
     ):
         """
         Initialize OpenAI embeddings client.
@@ -395,6 +398,7 @@ class OpenAIEmbeddings(Embeddings):
         self.base_url = base_url
         self.batch_size = batch_size
         self.max_retries = max_retries
+        self.verify_ssl = verify_ssl
         self._client = None
         self._dimension: int | None = None
 
@@ -422,9 +426,16 @@ class OpenAIEmbeddings(Embeddings):
         logger.info(f"Embeddings: initializing OpenAI provider with model {self.model}{base_url_msg}")
 
         # Build client kwargs, only including base_url if set (for Azure or custom endpoints)
+        # Build client kwargs
         client_kwargs = {"api_key": self.api_key, "max_retries": self.max_retries}
         if self.base_url:
             client_kwargs["base_url"] = self.base_url
+        
+        # Configure custom http_client if verify_ssl is False
+        if not self.verify_ssl:
+            client_kwargs["http_client"] = httpx.Client(verify=False)
+            logger.warning("Embeddings: OpenAI provider SSL verification DISABLED")
+            
         self._client = OpenAI(**client_kwargs)
 
         # Try to get dimension from known models, otherwise do a test embedding
@@ -625,6 +636,7 @@ class LiteLLMEmbeddings(Embeddings):
         model: str = DEFAULT_EMBEDDINGS_LITELLM_MODEL,
         batch_size: int = 100,
         timeout: float = 60.0,
+        verify_ssl: bool = True,
     ):
         """
         Initialize LiteLLM embeddings client.
@@ -642,6 +654,7 @@ class LiteLLMEmbeddings(Embeddings):
         self.model = model
         self.batch_size = batch_size
         self.timeout = timeout
+        self.verify_ssl = verify_ssl
         self._client: httpx.Client | None = None
         self._dimension: int | None = None
 
@@ -666,7 +679,9 @@ class LiteLLMEmbeddings(Embeddings):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        self._client = httpx.Client(timeout=self.timeout, headers=headers)
+        self._client = httpx.Client(timeout=self.timeout, headers=headers, verify=self.verify_ssl)
+        if not self.verify_ssl:
+             logger.warning("Embeddings: LiteLLM provider SSL verification DISABLED")
 
         # Do a test embedding to detect dimension
         try:
@@ -736,7 +751,7 @@ def create_embeddings_from_env() -> Embeddings:
         url = config.embeddings_tei_url
         if not url:
             raise ValueError(f"{ENV_EMBEDDINGS_TEI_URL} is required when {ENV_EMBEDDINGS_PROVIDER} is 'tei'")
-        return RemoteTEIEmbeddings(base_url=url)
+        return RemoteTEIEmbeddings(base_url=url, verify_ssl=config.ssl_verify)
     elif provider == "local":
         return LocalSTEmbeddings(
             model_name=config.embeddings_local_model,
@@ -752,7 +767,12 @@ def create_embeddings_from_env() -> Embeddings:
             )
         model = os.environ.get(ENV_EMBEDDINGS_OPENAI_MODEL, DEFAULT_EMBEDDINGS_OPENAI_MODEL)
         base_url = os.environ.get(ENV_EMBEDDINGS_OPENAI_BASE_URL) or None
-        return OpenAIEmbeddings(api_key=api_key, model=model, base_url=base_url)
+        return OpenAIEmbeddings(
+            api_key=api_key, 
+            model=model, 
+            base_url=base_url, 
+            verify_ssl=config.ssl_verify
+        )
     elif provider == "cohere":
         api_key = os.environ.get(ENV_COHERE_API_KEY)
         if not api_key:
@@ -764,7 +784,12 @@ def create_embeddings_from_env() -> Embeddings:
         api_base = os.environ.get(ENV_LITELLM_API_BASE, DEFAULT_LITELLM_API_BASE)
         api_key = os.environ.get(ENV_LITELLM_API_KEY)
         model = os.environ.get(ENV_EMBEDDINGS_LITELLM_MODEL, DEFAULT_EMBEDDINGS_LITELLM_MODEL)
-        return LiteLLMEmbeddings(api_base=api_base, api_key=api_key, model=model)
+        return LiteLLMEmbeddings(
+            api_base=api_base, 
+            api_key=api_key, 
+            model=model, 
+            verify_ssl=config.ssl_verify
+        )
     else:
         raise ValueError(
             f"Unknown embeddings provider: {provider}. Supported: 'local', 'tei', 'openai', 'cohere', 'litellm'"
