@@ -455,6 +455,7 @@ class CohereCrossEncoder(CrossEncoderModel):
         model: str = DEFAULT_RERANKER_COHERE_MODEL,
         base_url: str | None = None,
         timeout: float = 60.0,
+        verify_ssl: bool = True,
     ):
         """
         Initialize Cohere cross-encoder client.
@@ -464,11 +465,13 @@ class CohereCrossEncoder(CrossEncoderModel):
             model: Cohere rerank model name (default: rerank-english-v3.0)
             base_url: Custom base URL for Cohere-compatible API (e.g., Azure-hosted endpoint)
             timeout: Request timeout in seconds (default: 60.0)
+            verify_ssl: Whether to verify SSL certificates (default: True). Set False for self-signed/internal CAs.
         """
         self.api_key = api_key
         self.model = model
         self.base_url = base_url
         self.timeout = timeout
+        self.verify_ssl = verify_ssl
         self._client = None
 
     @property
@@ -486,12 +489,15 @@ class CohereCrossEncoder(CrossEncoderModel):
             raise ImportError("cohere is required for CohereCrossEncoder. Install it with: pip install cohere")
 
         base_url_msg = f" at {self.base_url}" if self.base_url else ""
-        logger.info(f"Reranker: initializing Cohere provider with model {self.model}{base_url_msg}")
+        logger.info(f"Reranker: initializing Cohere provider with model {self.model}{base_url_msg} (verify_ssl={self.verify_ssl})")
 
         # Build client kwargs, only including base_url if set (for Azure or custom endpoints)
-        client_kwargs = {"api_key": self.api_key, "timeout": self.timeout}
+        client_kwargs: dict = {"api_key": self.api_key, "timeout": self.timeout}
         if self.base_url:
             client_kwargs["base_url"] = self.base_url
+        if not self.verify_ssl:
+            client_kwargs["httpx_client"] = httpx.Client(verify=False)
+            logger.warning("Reranker: Cohere provider SSL verification DISABLED")
         self._client = cohere.Client(**client_kwargs)
         logger.info("Reranker: Cohere provider initialized")
 
@@ -861,7 +867,9 @@ def create_cross_encoder_from_env() -> CrossEncoderModel:
             raise ValueError(f"{ENV_COHERE_API_KEY} is required when {ENV_RERANKER_PROVIDER} is 'cohere'")
         model = os.environ.get(ENV_RERANKER_COHERE_MODEL, DEFAULT_RERANKER_COHERE_MODEL)
         base_url = os.environ.get(ENV_RERANKER_COHERE_BASE_URL) or None
-        return CohereCrossEncoder(api_key=api_key, model=model, base_url=base_url)
+        return CohereCrossEncoder(
+            api_key=api_key, model=model, base_url=base_url, verify_ssl=config.ssl_verify
+        )
     elif provider == "flashrank":
         model = os.environ.get(ENV_RERANKER_FLASHRANK_MODEL, DEFAULT_RERANKER_FLASHRANK_MODEL)
         cache_dir = os.environ.get(ENV_RERANKER_FLASHRANK_CACHE_DIR, DEFAULT_RERANKER_FLASHRANK_CACHE_DIR)

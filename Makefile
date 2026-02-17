@@ -2,19 +2,30 @@ IMAGE_NAME := hindsight:latest
 DOCKERFILE := docker/standalone/Dockerfile
 ENV_FILE := .env
 
-.PHONY: all build run stop clean help
+# Harbor Registry Configuration
+HARBOR_REGISTRY := zdc-ai-harbor.ecouncil.ae
+HARBOR_PROJECT := aiteam
+HARBOR_IMAGE := $(HARBOR_REGISTRY)/$(HARBOR_PROJECT)/adeo-icarus-hindsight
+DATE_TAG := $(shell date +%d-%m-%Y)
+
+.PHONY: all build run stop clean help push push-slim login
 
 help:
 	@echo "Hindsight Makefile"
 	@echo "------------------"
-	@echo "make build    - Build the Docker image (FULL - includes local models)"
+	@echo "make build      - Build the Docker image (FULL - includes local models)"
 	@echo "make build-slim - Build the Docker image (SLIM - no local models)"
-	@echo "make run      - Run the container (requires .env file)"
-	@echo "make stop     - Stop the running container"
-	@echo "make clean    - Remove the Docker image"
-	@echo "make dev      - Run with hot reloading (docker-compose)"
-	@echo "make dev-down - Stop dev environment"
-	@echo "make logs     - View container logs"
+	@echo "make run        - Run the container (requires .env file)"
+	@echo "make stop       - Stop the running container"
+	@echo "make clean      - Remove the Docker image"
+	@echo "make dev        - Run with hot reloading (docker-compose)"
+	@echo "make dev-down   - Stop dev environment"
+	@echo "make logs       - View container logs"
+	@echo ""
+	@echo "Harbor Registry:"
+	@echo "make login      - Login to Harbor registry"
+	@echo "make push       - Build FULL and push to Harbor ($(HARBOR_IMAGE):$(DATE_TAG))"
+	@echo "make push-slim  - Build SLIM and push to Harbor ($(HARBOR_IMAGE):$(DATE_TAG))"
 
 dev:
 	@if [ ! -f $(ENV_FILE) ]; then \
@@ -69,3 +80,24 @@ clean: stop
 
 logs:
 	docker logs -f hindsight
+
+# Harbor Registry Targets
+login:
+	@echo "Logging into Harbor registry $(HARBOR_REGISTRY)..."
+	docker login $(HARBOR_REGISTRY)
+
+push: build
+	@echo "Tagging and pushing to Harbor..."
+	docker tag $(IMAGE_NAME) $(HARBOR_IMAGE):$(DATE_TAG)
+	docker tag $(IMAGE_NAME) $(HARBOR_IMAGE):latest
+	docker push $(HARBOR_IMAGE):$(DATE_TAG)
+	docker push $(HARBOR_IMAGE):latest
+	@echo "Pushed $(HARBOR_IMAGE):$(DATE_TAG) and $(HARBOR_IMAGE):latest"
+
+push-slim: build-slim
+	@echo "Tagging and pushing SLIM image to Harbor..."
+	docker tag $(IMAGE_NAME) $(HARBOR_IMAGE):$(DATE_TAG)
+	docker tag $(IMAGE_NAME) $(HARBOR_IMAGE):latest
+	docker push $(HARBOR_IMAGE):$(DATE_TAG)
+	docker push $(HARBOR_IMAGE):latest
+	@echo "Pushed $(HARBOR_IMAGE):$(DATE_TAG) and $(HARBOR_IMAGE):latest"
